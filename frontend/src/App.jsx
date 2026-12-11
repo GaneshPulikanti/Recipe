@@ -1,17 +1,19 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { Menu, X, Send, Trash2 } from 'lucide-react';
 import './index.css';
+import logo from './assets/logo.jpg';
+
+const API_BASE_URL = (import.meta.env.VITE_API_URL || 'http://localhost:8000').replace(/\/+$/, '');
 
 function App() {
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
   const [messages, setMessages] = useState([]);
   const [input, setInput] = useState('');
   const [isLoading, setIsLoading] = useState(false);
-  
-  // Dummy recent chats for UI
-  const [recentChats, setRecentChats] = useState([
-    { id: 1, title: "How to prepare dal" }
-  ]);
+  const [currentChatId, setCurrentChatId] = useState(null);
+
+  // Recent chats loaded from backend
+  const [recentChats, setRecentChats] = useState([]);
 
   const messagesEndRef = useRef(null);
 
@@ -19,19 +21,65 @@ function App() {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   };
 
+  const fetchHistory = async () => {
+    try {
+      const response = await fetch(`${API_BASE_URL}/api/history`);
+      if (response.ok) {
+        const data = await response.json();
+        setRecentChats(data);
+      }
+    } catch (error) {
+      console.error('Error fetching history:', error);
+    }
+  };
+
   useEffect(() => {
     scrollToBottom();
   }, [messages]);
+
+  useEffect(() => {
+    fetchHistory();
+  }, []);
 
   const toggleSidebar = () => setIsSidebarOpen(!isSidebarOpen);
 
   const startNewChat = () => {
     setMessages([]);
+    setCurrentChatId(null);
     setIsSidebarOpen(false);
   };
 
-  const deleteChat = (id) => {
-    setRecentChats(recentChats.filter(chat => chat.id !== id));
+  const deleteChat = async (id) => {
+    try {
+      const response = await fetch(`${API_BASE_URL}/api/chat/delete/${encodeURIComponent(id)}`, {
+        method: 'DELETE',
+      });
+      if (response.ok) {
+        fetchHistory();
+        if (currentChatId === id) {
+          startNewChat();
+        }
+      }
+    } catch (error) {
+      console.error('Error deleting chat:', error);
+    }
+  };
+
+  const loadChat = async (id) => {
+    setIsLoading(true);
+    try {
+      const response = await fetch(`${API_BASE_URL}/api/chat/load?chat_id=${encodeURIComponent(id)}`);
+      if (response.ok) {
+        const data = await response.json();
+        setMessages(data.messages);
+        setCurrentChatId(data.chat_id);
+        setIsSidebarOpen(false);
+      }
+    } catch (error) {
+      console.error('Error loading chat:', error);
+    } finally {
+      setIsLoading(false);
+    }
   };
 
   const sendMessage = async (e) => {
@@ -44,20 +92,26 @@ function App() {
     setIsLoading(true);
 
     try {
-      const response = await fetch('http://localhost:8000/api/chat', {
+      const response = await fetch(`${API_BASE_URL}/api/chat`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
         },
-        body: JSON.stringify({ message: userMessage }),
+        body: JSON.stringify({
+          message: userMessage,
+          chat_id: currentChatId,
+        }),
       });
 
       if (!response.ok) {
-        throw new Error('Network response was not ok');
+        const errData = await response.json().catch(() => ({}));
+        throw new Error(errData.detail || 'Network response was not ok');
       }
 
       const data = await response.json();
       setMessages(prev => [...prev, { role: 'assistant', content: data.answer }]);
+      setCurrentChatId(data.chat_id);
+      fetchHistory();
     } catch (error) {
       console.error('Error fetching chat response:', error);
       setMessages(prev => [
@@ -72,7 +126,6 @@ function App() {
   // Helper to format text with basic markdown bolding (e.g., **text**)
   const formatText = (text) => {
     return text.split('\n').map((line, i) => {
-      // Basic bold replacement
       const parts = line.split(/(\*\*.*?\*\*)/g).map((part, j) => {
         if (part.startsWith('**') && part.endsWith('**')) {
           return <strong key={j}>{part.slice(2, -2)}</strong>;
@@ -84,8 +137,8 @@ function App() {
   };
 
   return (
-    <div className={`app-container ${isSidebarOpen ? 'sidebar-open' : ''} ${messages.length > 0 ? 'chat-active' : ''}`}>
-      
+    <div className={`app-container ${messages.length > 0 ? 'chat-active' : ''} ${isSidebarOpen ? 'sidebar-open' : ''}`}>
+
       {/* SIDEBAR OVERLAY FOR MOBILE */}
       {isSidebarOpen && (
         <div className="sidebar-overlay" onClick={() => setIsSidebarOpen(false)}></div>
@@ -95,11 +148,8 @@ function App() {
       <div className={`sidebar ${isSidebarOpen ? 'open' : ''}`}>
         <div className="sidebar-header">
           <div className="brand" onClick={startNewChat} style={{ cursor: 'pointer' }}>
-            <div className="brand-icon">
-              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                <path d="M6 13.87A4 4 0 0 1 7.41 6a5.11 5.11 0 0 1 1.05-1.54 5 5 0 0 1 7.08 0A5.11 5.11 0 0 1 16.59 6 4 4 0 0 1 18 13.87V21H6Z"></path>
-                <line x1="6" y1="17" x2="18" y2="17"></line>
-              </svg>
+            <div className="brand-icon" style={{ overflow: 'hidden', padding: 0 }}>
+              <img src={logo} alt="RecipeGPT Logo" style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
             </div>
             RecipeGPT
           </div>
@@ -114,31 +164,39 @@ function App() {
 
         <div className="recent-chats-title">Recent Chats</div>
         <div className="chat-history-list">
-          {recentChats.map(chat => (
-            <div key={chat.id} className="history-item">
-              <span className="truncate">{chat.title}</span>
-              <button className="delete-btn" onClick={(e) => { e.stopPropagation(); deleteChat(chat.id); }}>
-                <Trash2 size={16} />
-              </button>
-            </div>
-          ))}
+          {recentChats.length > 0 ? (
+            recentChats.map(chat => (
+              <div
+                key={chat.id}
+                className={`history-item ${currentChatId === chat.id ? 'active' : ''}`}
+                onClick={() => loadChat(chat.id)}
+              >
+                <span className="truncate">{chat.title}</span>
+                <button className="delete-btn" onClick={(e) => { e.stopPropagation(); deleteChat(chat.id); }}>
+                  <Trash2 size={16} />
+                </button>
+              </div>
+            ))
+          ) : (
+            <div style={{ fontSize: '0.85rem', opacity: 0.6, padding: '0.5rem 1rem' }}>No recent chats</div>
+          )}
         </div>
       </div>
 
       {/* MAIN CONTENT */}
       <div className="main-content">
-        
+
         {/* Toggle Menu Button */}
         <button className="menu-toggle" onClick={toggleSidebar}>
           <Menu size={24} />
         </button>
 
-        {/* HERO TEXT: R E C I P E with COOKIE BACKGROUND */}
+        {/* HERO TEXT: R E C I P E with COOKIES BACKGROUND */}
         <div className="hero-center">
           <div className="hero-cookies-container">
-            <img 
+            <img
               src="/cookies-clean.png"
-              alt="Chocolate Chip Cookie" 
+              alt="Floating Cookies"
               className="hero-cookies-image"
             />
           </div>
@@ -155,12 +213,9 @@ function App() {
           <div className="chat-messages-container">
             {messages.map((msg, index) => (
               <div key={index} className={`chat-message ${msg.role}`}>
-                <div className={`avatar ${msg.role}-avatar`}>
+                <div className={`avatar ${msg.role}-avatar`} style={msg.role === 'assistant' ? { overflow: 'hidden', padding: 0 } : {}}>
                   {msg.role === 'user' ? 'U' : (
-                    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                      <path d="M6 13.87A4 4 0 0 1 7.41 6a5.11 5.11 0 0 1 1.05-1.54 5 5 0 0 1 7.08 0A5.11 5.11 0 0 1 16.59 6 4 4 0 0 1 18 13.87V21H6Z"></path>
-                      <line x1="6" y1="17" x2="18" y2="17"></line>
-                    </svg>
+                    <img src={logo} alt="AI Avatar" style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
                   )}
                 </div>
                 <div className="message-content">
@@ -168,14 +223,11 @@ function App() {
                 </div>
               </div>
             ))}
-            
+
             {isLoading && (
               <div className="chat-message assistant">
-                <div className="avatar assistant-avatar">
-                  <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                    <path d="M6 13.87A4 4 0 0 1 7.41 6a5.11 5.11 0 0 1 1.05-1.54 5 5 0 0 1 7.08 0A5.11 5.11 0 0 1 16.59 6 4 4 0 0 1 18 13.87V21H6Z"></path>
-                    <line x1="6" y1="17" x2="18" y2="17"></line>
-                  </svg>
+                <div className="avatar assistant-avatar" style={{ overflow: 'hidden', padding: 0 }}>
+                  <img src={logo} alt="AI Loading Avatar" style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
                 </div>
                 <div className="message-content">
                   <div className="dot"></div><div className="dot"></div><div className="dot"></div>
@@ -186,11 +238,12 @@ function App() {
           </div>
 
           {/* INPUT BAR */}
-          <form className="input-container" onSubmit={sendMessage}>
-            <input 
-              type="text" 
+          <form className="input-container" onSubmit={sendMessage} onClick={() => setIsSidebarOpen(false)}>
+            <input
+              type="text"
               value={input}
               onChange={(e) => setInput(e.target.value)}
+              onFocus={() => setIsSidebarOpen(false)}
               placeholder="Ask for a recipe, ingredient swap, or meal plan..."
               disabled={isLoading}
             />

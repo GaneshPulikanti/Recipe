@@ -1,10 +1,5 @@
 import os
-import json
-from datetime import datetime
 from dotenv import load_dotenv
-
-# Load environment variables at module level
-load_dotenv()
 
 # Document Loading
 from langchain_community.document_loaders import CSVLoader
@@ -24,51 +19,69 @@ from langchain_classic.memory import ConversationBufferMemory
 # Chains
 from langchain_classic.chains import ConversationalRetrievalChain
 
-def create_recipegpt_chain():
-    # 2. LOAD ENVIRONMENT VARIABLES
-    GROQ_API_KEY = os.getenv("GROQ_API_KEY")
-    if not GROQ_API_KEY:
-        raise ValueError("GROQ_API_KEY not found in environment variables. Please set it in your .env file.")
-    # 3. CONFIGURATION
-    DATASET_PATH = "Dataset.csv"
-    FAISS_INDEX_PATH = "faiss_index"
-    RECENTS_DIR = "recents"
-    os.makedirs(RECENTS_DIR, exist_ok=True)
-    # 4. LOAD DATASET
-    print("Loading recipe dataset...")
-    loader = CSVLoader(DATASET_PATH, encoding="utf-8")
-    documents = loader.load()
-    # 5. CHUNK DOCUMENTS
-    print("Splitting documents into chunks...")
-    splitter = RecursiveCharacterTextSplitter(
-        chunk_size=500,
-        chunk_overlap=50
-    )
-    docs = splitter.split_documents(documents)
-    # 6. CREATE EMBEDDINGS
-    print("Loading embedding model...")
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
+# Load environment variables from local .env or parent .env
+load_dotenv(os.path.join(BASE_DIR, ".env"))
+load_dotenv()
+
+DEFAULT_GROQ_MODEL = "openai/gpt-oss-20b"
+
+
+def create_recipegpt_chain():
+    # 1. LOAD ENVIRONMENT VARIABLES
+    groq_api_key = os.getenv("GROQ_API_KEY")
+    if not groq_api_key:
+        raise ValueError("GROQ_API_KEY not found in environment variables. Please set it in your .env file.")
+
+    groq_model = os.getenv("GROQ_MODEL", DEFAULT_GROQ_MODEL)
+
+    # 2. CONFIGURATION
+    dataset_path = os.path.join(BASE_DIR, "Dataset.csv")
+    faiss_index_path = os.path.join(BASE_DIR, "faiss_index")
+    recents_dir = os.path.join(BASE_DIR, "recents")
+    os.makedirs(recents_dir, exist_ok=True)
+
+    # 3. CREATE EMBEDDINGS
+    print("Loading embedding model...")
     embeddings = HuggingFaceEmbeddings(
         model_name="sentence-transformers/all-MiniLM-L6-v2"
     )
-    # 7. CREATE OR LOAD FAISS INDEX
-    if os.path.exists(FAISS_INDEX_PATH):
+
+    # 4. CREATE OR LOAD FAISS INDEX (only parse Dataset.csv if index files are missing)
+    index_faiss = os.path.join(faiss_index_path, "index.faiss")
+    index_pkl = os.path.join(faiss_index_path, "index.pkl")
+
+    if os.path.exists(index_faiss) and os.path.exists(index_pkl):
         print("Loading existing FAISS index...")
         vector_db = FAISS.load_local(
-            FAISS_INDEX_PATH,
+            faiss_index_path,
             embeddings,
             allow_dangerous_deserialization=True
         )
     else:
-        print("Creating FAISS index for the first time...")
+        print("Loading recipe dataset...")
+        loader = CSVLoader(dataset_path, encoding="utf-8")
+        documents = loader.load()
+
+        print("Splitting documents into chunks...")
+        splitter = RecursiveCharacterTextSplitter(
+            chunk_size=500,
+            chunk_overlap=50
+        )
+        docs = splitter.split_documents(documents)
+
+        print("Creating FAISS index...")
         vector_db = FAISS.from_documents(docs, embeddings)
-        vector_db.save_local(FAISS_INDEX_PATH)
+        vector_db.save_local(faiss_index_path)
         print("FAISS index saved successfully.")
-    # 8. CREATE RETRIEVER
+
+    # 5. CREATE RETRIEVER
     retriever = vector_db.as_retriever(
         search_kwargs={"k": 5}
     )
-    # 9. CUSTOM PROMPT
+
+    # 6. CUSTOM PROMPT
     prompt_template = """
     You are RecipeGPT AI, a professional chef.
     IMPORTANT RULES:
@@ -92,40 +105,44 @@ def create_recipegpt_chain():
     {question}
     Answer:
     """
-    PROMPT = PromptTemplate(
+    prompt = PromptTemplate(
         template=prompt_template,
         input_variables=["chat_history", "context", "question"]
     )
-    # 10. LOAD GROQ MODEL
-    print("Loading Groq model...")
+
+    # 7. LOAD GROQ MODEL
+    print(f"Loading Groq model ({groq_model})...")
     llm = ChatGroq(
-        model="llama-3.1-8b-instant",
-        api_key=GROQ_API_KEY,
+        model=groq_model,
+        api_key=groq_api_key,
         temperature=0.2
     )
-    # 11. MEMORY
+
+    # 8. MEMORY
     memory = ConversationBufferMemory(
         memory_key="chat_history",
         return_messages=True,
         output_key="answer"
     )
-    # 12. CONVERSATIONAL RETRIEVAL CHAIN
+
+    # 9. CONVERSATIONAL RETRIEVAL CHAIN
     qa_chain = ConversationalRetrievalChain.from_llm(
         llm=llm,
         retriever=retriever,
         memory=memory,
-        combine_docs_chain_kwargs={"prompt": PROMPT},
+        combine_docs_chain_kwargs={"prompt": prompt},
         return_source_documents=True,
         verbose=False
     )
     print("RecipeGPT is Ready!")
     return qa_chain
 
+
 if __name__ == "__main__":
     qa_chain = create_recipegpt_chain()
     print("\n=== RecipeGPT Chatbot ===")
     print("Type 'exit' to quit\n")
-    
+
     while True:
         user_input = input("You: ").strip()
         if user_input.lower() == 'exit':
@@ -133,6 +150,6 @@ if __name__ == "__main__":
             break
         if not user_input:
             continue
-        
+
         response = qa_chain.invoke({"question": user_input})
         print(f"RecipeGPT: {response['answer']}\n")
